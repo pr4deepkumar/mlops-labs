@@ -1,20 +1,24 @@
-# The data set used in this example is from http://archive.ics.uci.edu/ml/datasets/Wine+Quality
-# P. Cortez, A. Cerdeira, F. Almeida, T. Matos and J. Reis.
-# Modeling wine preferences by data mining from physicochemical properties. In Decision Support Systems, Elsevier, 47(4):547-553, 2009.
+# The data set used in this example is the California Housing dataset that comes with scikit-learn
 
 import logging
 import sys
 import warnings
+from typing import cast
 from urllib.parse import urlparse
 
 import numpy as np
 import pandas as pd
+from sklearn.datasets import fetch_california_housing
 from sklearn.linear_model import ElasticNet
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.model_selection import train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.utils import Bunch
 
 import mlflow
-import mlflow.sklearn
+import mlflow.sklearn as mlflow_sklearn
+from mlflow.data.pandas_dataset import from_pandas
 from mlflow.models import infer_signature
 
 logging.basicConfig(level=logging.WARN)
@@ -32,47 +36,60 @@ if __name__ == "__main__":
     warnings.filterwarnings("ignore")
     np.random.seed(40)
 
-    # Read the wine-quality csv file from the URL
-    csv_url = (
-        "https://raw.githubusercontent.com/mlflow/mlflow/master/tests/datasets/winequality-red.csv"
-    )
+    # Load the California Housing dataset (downloaded on first use, then cached by scikit-learn)
     try:
-        data = pd.read_csv(csv_url, sep=";")
+        # cast() tells the type checker this returns a Bunch (scikit-learn's type hints also allow a tuple)
+        data = cast(Bunch, fetch_california_housing(as_frame=True)).frame
     except Exception as e:
         logger.exception(
-            "Unable to download training & test CSV, check your internet connection. Error: %s", e
+            "Unable to download the California Housing dataset, check your internet connection. Error: %s", e
         )
+        sys.exit(1)
 
     # Split the data into training and test sets. (0.75, 0.25) split.
-    train, test = train_test_split(data)
+    train, test = cast(list[pd.DataFrame], train_test_split(data))
 
-    # The predicted column is "quality" which is a scalar from [3, 9]
-    train_x = train.drop(["quality"], axis=1)
-    test_x = test.drop(["quality"], axis=1)
-    train_y = train[["quality"]]
-    test_y = test[["quality"]]
+    # The predicted column is "MedHouseVal", a district's median house value in $100,000s
+    train_x = train.drop(["MedHouseVal"], axis=1)
+    test_x = test.drop(["MedHouseVal"], axis=1)
+    train_y = train[["MedHouseVal"]]
+    test_y = test[["MedHouseVal"]]
 
     alpha = float(sys.argv[1]) if len(sys.argv) > 1 else 0.5
     l1_ratio = float(sys.argv[2]) if len(sys.argv) > 2 else 0.5
 
-    with mlflow.start_run():
-        lr = ElasticNet(alpha=alpha, l1_ratio=l1_ratio, random_state=42)
+    # Keep all runs for this project together in one experiment instead of "Default"
+    mlflow.set_experiment("California_Housing")
+
+    with mlflow.start_run(run_name=f"ElasticNet alpha={alpha} l1_ratio={l1_ratio}"):
+        # Scale the features first: ElasticNet penalizes all coefficients the same way, so without scaling,
+        # features on very different scales (population in the thousands, rooms around 5) are penalized
+        # unevenly and their coefficients can't be compared with each other
+        lr = make_pipeline(StandardScaler(), ElasticNet(alpha=alpha, l1_ratio=l1_ratio, random_state=42))
         lr.fit(train_x, train_y)
 
-        predicted_qualities = lr.predict(test_x)
+        predicted_values = lr.predict(test_x)
 
-        (rmse, mae, r2) = eval_metrics(test_y, predicted_qualities)
+        (rmse, mae, r2) = eval_metrics(test_y, predicted_values)
 
-        print(f"Elasticnet model (alpha={alpha:f}, l2_ratio={l1_ratio:f}):")
+        print(f"Elasticnet model (alpha={alpha:f}, l1_ratio={l1_ratio:f}):")
         print(f"  RMSE: {rmse}")
         print(f"  MAE: {mae}")
         print(f"  R2: {r2}")
 
+        mlflow.log_param("Model", "ElasticNet")
         mlflow.log_param("alpha", alpha)
         mlflow.log_param("l1_ratio", l1_ratio)
         mlflow.log_metric("rmse", rmse)
         mlflow.log_metric("r2", r2)
         mlflow.log_metric("mae", mae)
+
+        # Record which dataset the run was trained on (shown in the run's "Datasets" section)
+        mlflow.log_input(from_pandas(train, targets="MedHouseVal", name="california_housing_train"), context="training")
+
+        # Save each feature's coefficient as an artifact, to see which features drive the prediction
+        coefficients = dict(zip(train_x.columns, np.ravel(lr.named_steps["elasticnet"].coef_).round(4).tolist()))
+        mlflow.log_dict(coefficients, "coefficients.json")
 
         predictions = lr.predict(train_x)
         signature = infer_signature(train_x, predictions)
@@ -85,8 +102,8 @@ if __name__ == "__main__":
             # There are other ways to use the Model Registry, which depends on the use case,
             # please refer to the doc for more information:
             # https://mlflow.org/docs/latest/model-registry.html#api-workflow
-            mlflow.sklearn.log_model(
-                lr, "model", registered_model_name="ElasticnetWineModel", signature=signature
+            mlflow_sklearn.log_model(
+                lr, name="model", registered_model_name="ElasticnetHousingModel", signature=signature
             )
         else:
-            mlflow.sklearn.log_model(lr, "model", signature=signature)
+            mlflow_sklearn.log_model(lr, name="model", signature=signature)

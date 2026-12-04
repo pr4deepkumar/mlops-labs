@@ -4,12 +4,15 @@ This example demonstrates how to specify pip requirements using `pip_requirement
 """
 
 import tempfile
+from typing import Literal, cast, overload
 
 import sklearn
 import xgboost as xgb
-from sklearn.datasets import load_iris
+from sklearn.datasets import fetch_california_housing
+from sklearn.utils import Bunch
 
 import mlflow
+import mlflow.xgboost as mlflow_xgboost
 from mlflow.artifacts import download_artifacts
 from mlflow.models.signature import infer_signature
 
@@ -19,6 +22,11 @@ def read_lines(path):
         return f.read().splitlines()
 
 
+# Tell the type checker what comes back: a set of requirements, or (requirements, constraints)
+@overload
+def get_pip_requirements(run_id: str, artifact_path: str, return_constraints: Literal[False] = False) -> set[str]: ...
+@overload
+def get_pip_requirements(run_id: str, artifact_path: str, return_constraints: Literal[True]) -> tuple[set[str], set[str]]: ...
 def get_pip_requirements(run_id, artifact_path, return_constraints=False):
     req_path = download_artifacts(run_id=run_id, artifact_path=f"{artifact_path}/requirements.txt")
     reqs = read_lines(req_path)
@@ -34,8 +42,9 @@ def get_pip_requirements(run_id, artifact_path, return_constraints=False):
 
 
 def main():
-    iris = load_iris()
-    dtrain = xgb.DMatrix(iris.data, iris.target)
+    # Predict house values with the California Housing dataset, the same data as linear_regression.py
+    housing = cast(Bunch, fetch_california_housing())  # cast(): this returns a Bunch, not a tuple
+    dtrain = xgb.DMatrix(housing.data, housing.target)
     model = xgb.train({}, dtrain)
     predictions = model.predict(dtrain)
     signature = infer_signature(dtrain.get_data(), predictions)
@@ -48,14 +57,14 @@ def main():
 
         # Default (both `pip_requirements` and `extra_pip_requirements` are unspecified)
         artifact_path = "default"
-        mlflow.xgboost.log_model(model, artifact_path, signature=signature)
+        mlflow_xgboost.log_model(model, name=artifact_path, signature=signature)
         pip_reqs = get_pip_requirements(run_id, artifact_path)
         assert xgb_req in pip_reqs, pip_reqs
 
         # Overwrite the default set of pip requirements using `pip_requirements`
         artifact_path = "pip_requirements"
-        mlflow.xgboost.log_model(
-            model, artifact_path, pip_requirements=[sklearn_req], signature=signature
+        mlflow_xgboost.log_model(
+            model, name=artifact_path, pip_requirements=[sklearn_req], signature=signature
         )
         pip_reqs = get_pip_requirements(run_id, artifact_path)
         assert sklearn_req in pip_reqs, pip_reqs
@@ -66,8 +75,8 @@ def main():
         # other distributions must be installed to support those features.
         
         artifact_path = "extra_pip_requirements"
-        mlflow.xgboost.log_model(
-            model, artifact_path, extra_pip_requirements=[sklearn_req], signature=signature
+        mlflow_xgboost.log_model(
+            model, name=artifact_path, extra_pip_requirements=[sklearn_req], signature=signature
         )
         pip_reqs = get_pip_requirements(run_id, artifact_path)
         assert pip_reqs.issuperset({xgb_req, sklearn_req}), pip_reqs # Second part is the assertion error
@@ -83,17 +92,17 @@ def main():
             # Path to a pip requirements file
             artifact_path = "requirements_file_path"
             # API for ML libraries
-            mlflow.xgboost.log_model(
-                model, artifact_path, pip_requirements=f.name, signature=signature
+            mlflow_xgboost.log_model(
+                model, name=artifact_path, pip_requirements=f.name, signature=signature
             )
             pip_reqs = get_pip_requirements(run_id, artifact_path)
             assert sklearn_req in pip_reqs, pip_reqs
 
             # List of pip requirement strings
             artifact_path = "requirements_file_list"
-            mlflow.xgboost.log_model(
+            mlflow_xgboost.log_model(
                 model,
-                artifact_path,
+                name=artifact_path,
                 pip_requirements=[xgb_req, f"-r {f.name}"],
                 signature=signature,
             )
@@ -106,9 +115,9 @@ def main():
             f.flush()
 
             artifact_path = "constraints_file"
-            mlflow.xgboost.log_model(
+            mlflow_xgboost.log_model(
                 model,
-                artifact_path,
+                name=artifact_path,
                 pip_requirements=[xgb_req, f"-c {f.name}"],
                 signature=signature,
             )

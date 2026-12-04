@@ -1,0 +1,2 @@
+# MLflow's local tracking database, created when the script runs (mlruns/ is already ignored at the repo root)
+mlflow.db
